@@ -86,6 +86,10 @@ remote-write 2.0 are not implemented.
 
 ## Durable Mode
 
+Durable mode supports Unix and Windows, using `gofrs/flock` for exclusive spool
+locking. Record files are synced before publication on both platforms; directory
+metadata is also synced on Unix where supported.
+
 `DurableClient` accepts fully materialized `remote_write` payloads, writes them
 to disk under `QueueDir`, and drains them in a background `Run` loop. Use it
 for long-running agents that must survive restarts or temporary upstream
