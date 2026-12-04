@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix || windows
 
 package remotewrite
 
@@ -55,7 +55,7 @@ func encodeDurableRequestEnvelope(req DurableRequest) ([]byte, error) {
 		}
 	}
 	buf = appendBytesField(buf, req.BodyBytes)
-	
+
 	return buf, nil
 }
 

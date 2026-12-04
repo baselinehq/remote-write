@@ -4,6 +4,7 @@ go 1.25.4
 
 require (
 	github.com/VictoriaMetrics/VictoriaMetrics v1.130.0
+	github.com/gofrs/flock v0.13.0
 	github.com/gogo/protobuf v1.3.2
 	github.com/golang/snappy v1.0.0
 	github.com/prometheus/client_golang v1.23.2

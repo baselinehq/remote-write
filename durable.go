@@ -1,6 +1,4 @@
-// Durable spool mode uses flock(2) and is unix-only.
-
-//go:build unix
+//go:build unix || windows
 
 package remotewrite
 
@@ -16,18 +14,18 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/VictoriaMetrics/VictoriaMetrics/lib/persistentqueue"
+	"github.com/gofrs/flock"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
 var (
-	ErrDurableClientClosed = errors.New("durable client is closed")
-	ErrDurableRunStarted   = errors.New("durable client run loop has already started")
-	ErrDurableQueueBlocked = errors.New("durable queue is blocked")
-	ErrDurableSpoolLocked  = errors.New("durable spool is already locked")
+	ErrDurableClientClosed  = errors.New("durable client is closed")
+	ErrDurableRunStarted    = errors.New("durable client run loop has already started")
+	ErrDurableQueueBlocked  = errors.New("durable queue is blocked")
+	ErrDurableSpoolLocked   = errors.New("durable spool is already locked")
 	ErrDurableRecordCorrupt = errors.New("durable record is corrupt")
 )
 
@@ -82,13 +80,12 @@ type DurableConfig struct {
 // been accepted on disk, so dropping them after N attempts would be
 // surprising. Use Close (or cancel Run's context) to stop draining.
 //
-// Platform support. Durable mode acquires an exclusive flock on the spool
-// directory and is therefore Unix-only (Linux, macOS, *BSD). It is not
-// supported on Windows.
+// Durable mode acquires an exclusive file lock on the spool directory.
+// File locks are implemented by gofrs/flock on Unix and Windows.
 type DurableClient struct {
 	client *Client
 	queue  *persistentqueue.FastQueue
-	lockF  *os.File
+	lockF  *flock.Flock
 
 	logger      *slog.Logger
 	retry       RetryConfig
@@ -596,7 +593,7 @@ func (dc *DurableClient) normalizeRequest(req DurableRequest) DurableRequest {
 	if normalized.RemoteWriteVersion == "" {
 		normalized.RemoteWriteVersion = dc.defaultVer
 	}
-	
+
 	return normalized
 }
 
@@ -723,7 +720,7 @@ func (dc *DurableClient) quarantineRecord(record durableRecord, cause error) err
 	if err := syncDirBestEffort(dc.corruptDir); err != nil {
 		dc.logger.Warn("failed to sync corrupt records dir after quarantining corrupt record", "record_id", record.id, "error", err)
 	}
-	
+
 	return nil
 }
 
@@ -952,47 +949,22 @@ func parseRecordFilename(name string) (uint64, bool) {
 	return recordID, true
 }
 
-func acquireSpoolLock(rootDir string) (*os.File, error) {
+func acquireSpoolLock(rootDir string) (*flock.Flock, error) {
 	lockPath := filepath.Join(rootDir, ".lock")
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	lock := flock.New(lockPath, flock.SetFlag(os.O_CREATE|os.O_RDWR), flock.SetPermissions(0o600))
+	locked, err := lock.TryLock()
 	if err != nil {
-		return nil, fmt.Errorf("create durable spool lock %q: %w", lockPath, err)
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-			return nil, fmt.Errorf("%w: %s", ErrDurableSpoolLocked, rootDir)
-		}
 		return nil, fmt.Errorf("lock durable spool %q: %w", lockPath, err)
 	}
-
-	return f, nil
+	if !locked {
+		return nil, fmt.Errorf("%w: %s", ErrDurableSpoolLocked, rootDir)
+	}
+	return lock, nil
 }
 
-func releaseSpoolLock(f *os.File) error {
-	if f == nil {
+func releaseSpoolLock(lock *flock.Flock) error {
+	if lock == nil {
 		return nil
 	}
-
-	return errors.Join(syscall.Flock(int(f.Fd()), syscall.LOCK_UN), f.Close())
-}
-
-// syncDirBestEffort fsyncs a directory when the platform supports it. Some platforms return
-// EINVAL or ENOTSUP for directory syncs; those cases are ignored because there is no stronger
-// portable option available here.
-func syncDirBestEffort(path string) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-
-	if err := file.Sync(); err != nil {
-		if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) {
-			return nil
-		}
-		return err
-	}
-
-	return nil
+	return lock.Close()
 }
